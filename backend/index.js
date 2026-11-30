@@ -210,6 +210,39 @@ app.get('/api/items', async (req, res) => {
     }
 })
 
+app.get('/api/items/:id', async (req, res) => {
+    try {
+        const itemId = parseInt(req.params.id)
+
+        if (isNaN(itemId)) {
+            return res.status(400).json({ error: 'Invalid item id' })
+        }
+
+        const db = await readDB()
+        const item = db.items.find((item) => item.id === itemId)
+
+        if (!item) {
+            return res.status(404).json({ error: 'Item not found' })
+        }
+
+        res.json({
+            id: item.id,
+            title: item.title,
+            description: item.description,
+            price: item.price,
+            userId: item.userId,
+            username: item.username,
+            status: item.status,
+            imageUrl: item.imageUrl,
+            createdAt: item.createdAt,
+            highestBid: item.highestBid || null,
+            bidCount: item.bidCount || 0,
+        })
+    } catch (err) {
+        res.status(500).json({ error: 'Failed to fetch item' })
+    }
+})
+
 app.post('/api/items', authenticateToken, async (req, res) => {
     try {
         const { title, description, price, imageUrl } = req.body
@@ -286,7 +319,6 @@ app.delete('/api/items/:id', authenticateToken, async (req, res) => {
                 .json({ error: 'Not authorized to delete this item' })
         }
 
-        // Check if item has bids
         const hasBids = db.bids.some(bid => bid.itemId === itemId)
         if (hasBids) {
             return res
@@ -303,7 +335,6 @@ app.delete('/api/items/:id', authenticateToken, async (req, res) => {
     }
 })
 
-// Create bid on item
 app.post('/api/items/:id/bids', authenticateToken, async (req, res) => {
     try {
         const itemId = parseInt(req.params.id)
@@ -329,7 +360,6 @@ app.post('/api/items/:id/bids', authenticateToken, async (req, res) => {
             return res.status(400).json({ error: 'Item is not available for bidding' })
         }
 
-        // Check if bid is higher than current highest bid
         const currentHighestBid = item.highestBid || item.price
         if (amount <= currentHighestBid) {
             return res.status(400).json({ 
@@ -348,7 +378,6 @@ app.post('/api/items/:id/bids', authenticateToken, async (req, res) => {
 
         db.bids.push(newBid)
         
-        // Update item with new highest bid
         item.highestBid = parseFloat(amount)
         item.bidCount = db.bids.filter(bid => bid.itemId === itemId).length
 
@@ -359,7 +388,6 @@ app.post('/api/items/:id/bids', authenticateToken, async (req, res) => {
     }
 })
 
-// Get all bids for an item
 app.get('/api/items/:id/bids', async (req, res) => {
     try {
         const itemId = parseInt(req.params.id)
@@ -387,7 +415,6 @@ app.get('/api/items/:id/bids', async (req, res) => {
     }
 })
 
-// Get user's bids
 app.get('/api/bids/my', authenticateToken, async (req, res) => {
     try {
         const userId = req.user.userId
@@ -445,6 +472,7 @@ initDatabase().then(() => {
         console.log('    POST   /api/auth/register')
         console.log('    POST   /api/auth/login')
         console.log('    GET    /api/items')
+        console.log('    GET    /api/items/:id')
         console.log('    GET    /api/items/:id/bids')
         console.log('    GET    /api/stats')
         console.log('  PROTECTED (require JWT token):')

@@ -1,8 +1,282 @@
-# Маркетплейс
+# Маркетплейс: деплой API
 
-## API коллекция
+## Вы не форкаете этот код, вы просто берете его и деплоите не изменяя исходники
 
-Необходимо создать API коллекцию с помощью Bruno и добавить её в репозиторий (папка с коллекцией должна находится внутри вашего фронтэнд проекта и называться `bruno-collection`)
+_API будет доступно по адресу `https://api2.<sub>.kitek-pg.ru/api/...`_
+
+## Часть 1. Подготовка
+
+### 1.1. Что должно быть готово
+
+Проверьте, что на сервере есть всё необходимое:
+
+- `api2.<sub>.kitek-pg.ru` резолвится на этот сервер, порты 80/443 открыты. Проверьте через `dig +short <sub>.kitek-pg.ru`
+- В SWAG `api2` может уже быть в `SUBDOMAINS`, если нет - добавьте
+
+Дальше `<sub>` — это ваш сабдомен.
+
+### 1.2. Клонирование репозитория
+
+Репозиторий клонируется под именем `webdev-auth-back-lab`. Переименуйте папку в `marketplace-api`: compose и инструкция ниже используют это имя.
+
+1. Перейдите в `/srv/app`.
+2. Склонируйте репозиторий под именем `webdev-auth-back-lab`.
+3. Переименуйте папку в `marketplace-api`.
+4. Перейдите в неё.
+
+```bash
+cd /srv/app
+git clone <repo-url>
+mv webdev-auth-back-lab marketplace-api
+cd marketplace-api
+```
+
+---
+
+## Часть 2. Файлы приложения
+
+### 2.1. `Dockerfile`
+
+1. Создайте файл `Dockerfile` в корне `marketplace-api`.
+2. Скопируйте в него код:
+
+```dockerfile
+FROM node:22-bookworm-slim AS deps
+
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+
+RUN npm ci --omit=dev && npm cache clean --force
+
+
+FROM node:22-bookworm-slim AS runtime
+
+ENV NODE_ENV=production \
+    PORT=3001 \
+    DATA_DIR=/app/data
+
+WORKDIR /app
+
+COPY --from=deps /app/node_modules ./node_modules
+COPY package.json index.js entrypoint.sh ./
+
+COPY database.json ./seed/database.json
+
+RUN chmod +x entrypoint.sh \
+    && mkdir -p /app/data \
+    && chown -R node:node /app \
+    && ln -s /app/data/database.json /app/database.json
+
+USER node
+
+EXPOSE 3001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+    CMD node -e "fetch('http://127.0.0.1:' + (process.env.PORT || 3001) + '/api/stats').then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))"
+
+ENTRYPOINT ["./entrypoint.sh"]
+CMD ["node", "index.js"]
+```
+
+
+### 2.2. `entrypoint.sh`
+
+1. Создайте файл `entrypoint.sh` в корне `marketplace-api`.
+2. Скопируйте в него код:
+
+```sh
+#!/bin/sh
+set -eu
+
+if [ ! -s /app/data/database.json ]; then
+    cp /app/seed/database.json /app/data/database.json
+fi
+
+exec "$@"
+```
+
+### 2.3. Каталог для базы
+
+1. Перейдите в `/srv/app/marketplace-api`.
+2. Создайте каталог `data`.
+3. Если каталог создан от другого пользователя, смените владельца на UID 1000.
+
+```bash
+cd /srv/app/marketplace-api
+mkdir -p data
+sudo chown -R 1000:1000 data   # только если нужно
+```
+
+Контейнер работает от пользователя `node` (UID 1000). Каталог `data` должен быть доступен ему на запись.
+
+---
+
+## Часть 3. Общий compose
+
+### 3.1. Сервис `marketplace-api`
+
+Откройте `/srv/app/docker-compose.yml`.
+
+**Что нужно сделать:**
+
+1. Добавьте сервис `marketplace-api`.
+2. Подключите его к сети `api2`.
+
+```yaml
+services:
+    # ... существующий swag и остальные сервисы ...
+
+    marketplace-api:
+        build:
+            context: ./marketplace-api
+            dockerfile: Dockerfile
+        image: marketplace-api:latest
+        container_name: marketplace-api
+        restart: unless-stopped
+        environment:
+            NODE_ENV: production
+        volumes:
+            - ./marketplace-api/data:/app/data
+        networks:
+            - api2
+```
+
+**Важно:**
+
+- `container_name: marketplace-api` должен совпадать с `$upstream_app` в конфиге SWAG.
+- `ports` для API не нужны: наружу смотрит только SWAG.
+- `volumes` обязателен, иначе база будет жить в слое контейнера и пропадёт при пересоздании.
+
+### 3.2. Сеть `api2`
+
+**Что нужно сделать:**
+
+1. Добавьте сеть `api2` в топ-левел `networks`.
+2. Добавьте `api2` в `networks` сервиса `swag`.
+3. Проверьте, что compose валиден.
+
+```yaml
+services:
+    swag:
+        # ... остальное без изменений ...
+        networks:
+            - app1
+            - api1
+            - api2 # <-- добавить
+
+networks:
+    app1:
+        name: app1
+    api1:
+        name: api1
+    api2: # <-- добавить
+        name: api2
+```
+
+Проверьте конфиг:
+
+```bash
+cd /srv/app
+docker compose config
+```
+
+### 3.3. Сертификат
+
+**Что нужно сделать:**
+
+1. Откройте `/srv/app/docker-compose.yml`.
+2. Проверьте `SUBDOMAINS` в `swag.environment`.
+3. У вас там должен быть api2 в списке сабдоменов.
+
+```yaml
+- URL=ivanov.kitek-pg.ru
+- SUBDOMAINS=app1,api1,api2
+```
+
+---
+
+## Часть 4. Конфиг SWAG
+
+### 4.1. Создание файла
+
+**Что нужно сделать:**
+
+1. Если файл `api2.subdomain.conf` уже существует, удалите его:
+
+```bash
+rm -f /srv/app/swag/nginx/proxy-confs/api2.subdomain.conf
+```
+
+2. Создайте файл `/srv/app/swag/nginx/proxy-confs/api2.subdomain.conf` (например, через `nano`).
+3. Скопируйте в него код:
+
+```nginx
+server {
+    listen 443 ssl;
+    listen [::]:443 ssl;
+
+    server_name api2.*;
+
+    include /config/nginx/ssl.conf;
+
+    client_max_body_size 0;
+
+    location /api/ {
+        proxy_hide_header Access-Control-Allow-Origin;
+        proxy_hide_header Access-Control-Allow-Methods;
+        proxy_hide_header Access-Control-Allow-Headers;
+
+        add_header Access-Control-Allow-Origin  "*" always;
+        add_header Access-Control-Allow-Methods "GET, POST, PUT, PATCH, DELETE, OPTIONS" always;
+        add_header Access-Control-Allow-Headers "Authorization, Content-Type" always;
+
+        include /config/nginx/proxy.conf;
+        include /config/nginx/resolver.conf;
+
+        set $upstream_app marketplace-api;
+        set $upstream_port 3001;
+        set $upstream_proto http;
+        proxy_pass $upstream_proto://$upstream_app:$upstream_port;
+    }
+}
+```
+
+---
+
+## Часть 5. Запуск и проверка
+
+### 5.1. Запуск
+
+**Что нужно сделать:**
+
+1. Перейдите в `/srv/app`.
+2. Соберите образ и запустите сервисы.
+3. Перезапустите SWAG, чтобы nginx подхватил новый конфиг.
+4. Проверьте статус контейнеров и логи API.
+
+```bash
+cd /srv/app
+docker compose up -d --build marketplace-api
+docker compose restart swag
+```
+
+```bash
+docker compose ps
+docker compose logs -f marketplace-api
+```
+
+Ожидаемо: `marketplace-api` в статусе `Up (healthy)`, в логах `🚀 Marketplace API running on http://localhost:3001`.
+
+### 5.2. Проверка API
+
+**Что нужно сделать:**
+
+1. Проверьте статистику, в любом терминале или в браузере сделайте запрос
+
+```bash
+curl -i "https://api2.%SUBDOMAIN%.kitek-pg.ru/api/stats"
+```
 
 ## Backend
 
@@ -105,7 +379,33 @@ API использует JWT токены для аутентификации. �
 ]
 ```
 
-### 4. Получение ставок на товар
+### 4. Получение одного товара
+**GET** `/api/items/:id`
+
+Возвращает товар по его идентификатору.
+
+**Ответ:**
+```json
+{
+  "id": 1,
+  "title": "Ноутбук Dell",
+  "description": "Игровой ноутбук в отличном состоянии",
+  "price": 50000,
+  "userId": 1,
+  "username": "testuser",
+  "status": "active",
+  "imageUrl": "https://example.com/laptop.jpg",
+  "createdAt": "2025-10-07T16:45:52.058Z",
+  "highestBid": 55000,
+  "bidCount": 3
+}
+```
+
+**Возможные ошибки:**
+- `400` - Некорректный идентификатор товара
+- `404` - Товар не найден
+
+### 5. Получение ставок на товар
 **GET** `/api/items/:id/bids`
 
 Возвращает все ставки на конкретный товар, отсортированные по дате (новые первые).
@@ -130,7 +430,7 @@ API использует JWT токены для аутентификации. �
 ]
 ```
 
-### 5. Статистика платформы
+### 6. Статистика платформы
 **GET** `/api/stats`
 
 Возвращает общую статистику платформы.
@@ -397,6 +697,11 @@ curl -X POST http://localhost:3001/api/items/1/bids \
 4. **Получение всех товаров:**
 ```bash
 curl -X GET http://localhost:3001/api/items
+```
+
+5. **Получение одного товара:**
+```bash
+curl -X GET http://localhost:3001/api/items/1
 ```
 
 # Как сдавать
